@@ -3,9 +3,9 @@ import json
 import time
 import urllib.request
 
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+#from cryptography.hazmat.primitives import hashes
+#from cryptography.hazmat.primitives.asymmetric import padding
+#from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
 
 _jwks_cache = {}
 
