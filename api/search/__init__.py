@@ -13,7 +13,6 @@ from urllib.request import urlopen, Request
 from PIL import Image
 from sqlalchemy import create_engine, desc, and_, or_
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify
 from shared.imaging import compute_histogram, resize_image, top_k
 from shared.models import Media, MediaFile, MediaData, MediaFileEx, MediaDataEx, ImageVector
 
@@ -33,8 +32,10 @@ engine = create_engine(os.environ['POSTGRESQL_CONNECTION_URL'], connect_args={
 def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         if req.headers['X-Authorization'].startswith('Bearer '):
-            if verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
-                return func.HttpResponse(status_code=401, mimetype='', charset='')
+            #from shared.auth import verify
+
+            #if verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
+            #    return func.HttpResponse(status_code=401, mimetype='', charset='')
         else:
             return func.HttpResponse(status_code=401, mimetype='', charset='')
 
