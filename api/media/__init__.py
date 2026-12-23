@@ -11,7 +11,7 @@ from urllib.request import urlopen, Request
 from PIL import Image
 from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify
+from shared.auth import verify_token
 from shared.imaging import compute_histogram, resize_image, top_k
 from shared.models import Media, MediaFile, MediaData, MediaFileEx, MediaDataEx, ImageVector
 
@@ -159,7 +159,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
         elif req.method == 'POST' and req.headers.get('Content-Type') == 'application/json':
             if req.headers['X-Authorization'].startswith('Bearer '):
-                if verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
+                if verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
                     return func.HttpResponse(status_code=401, mimetype='', charset='')
             else:
                 return func.HttpResponse(status_code=401, mimetype='', charset='')
