@@ -1,13 +1,12 @@
 import base64
+import hashlib
+import hmac
 import json
 import time
 import urllib.request
 
-#from cryptography.hazmat.primitives import hashes
-#from cryptography.hazmat.primitives.asymmetric import padding
-#from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
-
 _jwks_cache = {}
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex('3031300d060960864801650304020105000420')
 
 
 def _b64url_decode(data):
@@ -15,6 +14,7 @@ def _b64url_decode(data):
 
 
 def _get_jwks(jwks_url):
+
     if jwks_url not in _jwks_cache:
         with urllib.request.urlopen(jwks_url, timeout=5) as response:
             _jwks_cache[jwks_url] = json.loads(response.read())
@@ -34,9 +34,33 @@ def _find_jwk(jwks_url, kid):
     return jwk
 
 
-def verify_token(token, jwks_url, audience, issuer, algorithms=['RS256']):
-    return True
+def _verify_rs256(signing_input, signature, jwk):
 
+    n = int.from_bytes(_b64url_decode(jwk['n']), 'big')
+    e = int.from_bytes(_b64url_decode(jwk['e']), 'big')
+    key_size = (n.bit_length() + 7) // 8
+
+    if len(signature) != key_size:
+        return False
+
+    signature_int = int.from_bytes(signature, 'big')
+
+    if signature_int >= n:
+        return False
+
+    encoded_message = pow(signature_int, e, n).to_bytes(key_size, 'big')
+    digest_info = _SHA256_DIGEST_INFO_PREFIX + hashlib.sha256(signing_input).digest()
+    padding_length = key_size - len(digest_info) - 3
+
+    if padding_length < 8:
+        return False
+
+    expected = b'\x00\x01' + b'\xff' * padding_length + b'\x00' + digest_info
+
+    return hmac.compare_digest(encoded_message, expected)
+
+
+def verify_token(token, jwks_url, audience, issuer, algorithms=['RS256']):
     try:
         if algorithms != ['RS256']:
             return None
@@ -45,20 +69,15 @@ def verify_token(token, jwks_url, audience, issuer, algorithms=['RS256']):
         header = json.loads(_b64url_decode(header_b64))
 
         if header.get('alg') != 'RS256':
-
             return None
 
         jwk = _find_jwk(jwks_url, header.get('kid'))
 
         if jwk is None or jwk.get('kty') != 'RSA':
-
             return None
 
-        n = int.from_bytes(_b64url_decode(jwk['n']), 'big')
-        e = int.from_bytes(_b64url_decode(jwk['e']), 'big')
-        public_key = RSAPublicNumbers(e, n).public_key()
-
-        public_key.verify(_b64url_decode(signature_b64), f'{header_b64}.{payload_b64}'.encode('ascii'), padding.PKCS1v15(), hashes.SHA256())
+        if not _verify_rs256(f'{header_b64}.{payload_b64}'.encode('ascii'), _b64url_decode(signature_b64), jwk):
+            return None
 
         claims = json.loads(_b64url_decode(payload_b64))
         now = int(time.time())
