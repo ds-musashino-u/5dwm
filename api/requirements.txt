@@ -5,7 +5,6 @@
 Pillow
 pillow_heif
 numpy
-cryptography
 psycopg[binary]
 SQLAlchemy
 azure-functions
