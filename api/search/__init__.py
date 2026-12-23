@@ -32,6 +32,7 @@ engine = create_engine(os.environ['POSTGRESQL_CONNECTION_URL'], connect_args={
 def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
         if req.headers['X-Authorization'].startswith('Bearer '):
+            pass
             #from shared.auth import verify
 
             #if verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
