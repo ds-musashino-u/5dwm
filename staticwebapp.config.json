@@ -13,8 +13,5 @@
     },
     "mimeTypes": {
         ".json": "application/json"
-    },
-    "platform": {
-        "apiRuntime": "python:3.11"
     }
 }

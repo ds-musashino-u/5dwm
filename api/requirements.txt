@@ -5,7 +5,6 @@
 Pillow
 pillow_heif
 numpy
-pyjwt[crypto]
 cryptography
 psycopg[binary]
 SQLAlchemy
