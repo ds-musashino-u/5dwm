@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify
 from shared.models import Category
 
 import azure.functions as func
@@ -65,6 +64,8 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
         elif req.method == 'POST':
             if req.headers['X-Authorization'].startswith('Bearer '):
+                from shared.auth import verify
+                
                 payload = verify(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']])
                 
                 if payload is None or 'permissions' not in payload or 'create:all' not in payload['permissions']:
