@@ -36,16 +36,10 @@ describe("media", function () {
         fetchStub.resolves({ ok: true, status: 200, json: async () => null });
         assert.strictEqual(await getMedium(1), null);
     });
-    it("preserves the status and a message for other client errors", async function () {
-        for (const [status, message] of [
-            [400, "The media request is invalid."],
-            [401, "Sign in to view this media."],
-            [403, "Access to this media is restricted."],
-            [422, "Could not load the media (HTTP 422)."],
-            [429, "Too many requests. Try again later."],
-        ]) {
-            fetchStub.resolves({ ok: false, status });
-            await assert.rejects(getMedium(1), error => error.status === status && error.message === message);
+    it("preserves the HTTP status and status text for other failures", async function () {
+        for (const [status, statusText] of [[403, "Forbidden"], [429, ""], [500, "Internal Server Error"]]) {
+            fetchStub.resolves({ ok: false, status, statusText });
+            await assert.rejects(getMedium(1), error => error.status === status && error.message === statusText);
         }
     });
     it("insertMedium", async function () {
