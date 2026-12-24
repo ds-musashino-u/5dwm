@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify_token
+from shared.auth import verify_api_request
 from shared.models import Category
 
 import azure.functions as func
@@ -17,20 +17,18 @@ engine = create_engine(os.environ['POSTGRESQL_CONNECTION_URL'], connect_args={
 
 def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
+        if req.method in ('DELETE', 'PUT'):
+            permission = 'delete:all' if req.method == 'DELETE' else 'update:all'
+            
+            if verify_api_request(req.headers.get('X-Authorization'), permission) is None:
+                return func.HttpResponse(status_code=401, mimetype='', charset='')
+
         id = int(req.route_params.get('id'))
         Session = sessionmaker(bind=engine)
-        session = Session()
 
         if req.method == 'DELETE':
-            if req.headers['X-Authorization'].startswith('Bearer '):
-                payload = verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']])
-                
-                if payload is None or 'permissions' not in payload or 'delete:all' not in payload['permissions']:
-                    return func.HttpResponse(status_code=401, mimetype='', charset='')
+            session = Session()
 
-            else:
-                return func.HttpResponse(status_code=401, mimetype='', charset='')
-            
             try:
                 category = session.query(Category).filter(
                     Category.id == id).one()
@@ -53,17 +51,9 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 session.close()
 
         elif req.method == 'PUT':
-            if req.headers['X-Authorization'].startswith('Bearer '):
-                payload = verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']])
-                
-                if payload is None or 'permissions' not in payload or 'update:all' not in payload['permissions']:
-                    return func.HttpResponse(status_code=401, mimetype='', charset='')
-
-            else:
-                return func.HttpResponse(status_code=401, mimetype='', charset='')
-            
             if req.headers.get('Content-Type') == 'application/json':
                 name = req.get_json()['name']
+                session = Session()
 
                 try:
                     category = session.query(Category).filter(
@@ -91,6 +81,8 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 return func.HttpResponse(status_code=400, mimetype='', charset='')
 
         else:
+            session = Session()
+
             try:
                 category = session.query(Category).filter(
                     Category.id == id).one_or_none()

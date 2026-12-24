@@ -11,7 +11,7 @@ from urllib.request import urlopen, Request
 from PIL import Image
 from sqlalchemy import create_engine, desc
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify_token
+from shared.auth import matches_user_identifier, verify_api_request
 from shared.imaging import compute_histogram, resize_image, top_k
 from shared.models import Media, MediaFile, MediaData, MediaFileEx, MediaDataEx, ImageVector
 
@@ -157,12 +157,14 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
             finally:
                 session.close()
 
-        elif req.method == 'POST' and req.headers.get('Content-Type') == 'application/json':
-            if req.headers['X-Authorization'].startswith('Bearer '):
-                if verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
-                    return func.HttpResponse(status_code=401, mimetype='', charset='')
-            else:
+        elif req.method == 'POST':
+            identity = verify_api_request(req.headers.get('X-Authorization'))
+            
+            if identity is None:
                 return func.HttpResponse(status_code=401, mimetype='', charset='')
+
+            if req.headers.get('Content-Type') != 'application/json':
+                return func.HttpResponse(status_code=400, mimetype='', charset='')
 
             data = req.get_json()
             url = data['url']
@@ -179,6 +181,9 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
             if type(url) is not str or type(mime_type) is not str or type(categories) is not list or type(address) is not str or type(description) is not str or type(username) is not str or data['location']['type'] != 'Point':
                 return func.HttpResponse(status_code=400, mimetype='', charset='')
+
+            if not matches_user_identifier(username, *identity):
+                return func.HttpResponse(status_code=403, mimetype='', charset='')
 
             Session = sessionmaker(bind=engine)
             session = Session()

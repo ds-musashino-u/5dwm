@@ -83,6 +83,7 @@ const appearance = {};
 const collectionPageLength = 10;
 const kmlItems = new Map();
 const disposedCollections = new WeakSet();
+let loadingMediaSelection = null;
 
 const disposeKml = id => {
   const entry = kmlItems.get(id);
@@ -1267,25 +1268,47 @@ const selectItem = async (index, item) => {
     )
   );
 
-  if ("data" in selectedItemRef.value.media && selectedItemRef.value.media.data !== null && selectedItemRef.value.media.data.length === 0) {
-    const media = await getMedium(item.media.id);
-    
-    if ("dataTypes" in selectedItemRef.value.media && selectedItemRef.value.media.dataTypes !== null && "dataTypes" in media && media.dataTypes !== null) {
-      selectedItemRef.value.media.dataTypes.splice(0);
-      
+  const selection = selectedItemRef.value;
+  const selectedMedia = selection.media;
+
+  if (selectedMedia.data?.length !== 0 || loadingMediaSelection === selection) return;
+
+  loadingMediaSelection = selection;
+  errorRef.value = null;
+
+  try {
+    const media = await getMedium(selectedMedia.id);
+
+    if (selectedItemRef.value !== selection) {
+      return;
+    }
+
+    if (media === null) return;
+
+    if (selectedMedia.dataTypes != null && media.dataTypes !== null) {
+      selectedMedia.dataTypes.splice(0);
+
       for (const type of media.dataTypes) {
-        selectedItemRef.value.media.dataTypes.push(type);
+        selectedMedia.dataTypes.push(type);
       }
     }
 
-    if ("data" in media && media.data !== null) {
-      selectedItemRef.value.media.data.splice(0);
+    if (media.data !== null) {
+      selectedMedia.data.splice(0);
 
       for (const mediaDataItem of media.data) {
         const dataItem = { id: mediaDataItem.id, values: mediaDataItem.values, time: mediaDataItem.time, location: new Location(mediaDataItem.location.longitude, mediaDataItem.location.latitude, mediaDataItem.location.address !== null && mediaDataItem.location.address.length > 0 ? mediaDataItem.location.address : null) };
 
-        selectedItemRef.value.media.data.push(dataItem);
+        selectedMedia.data.push(dataItem);
       }
+    }
+  } catch (error) {
+    if (selectedItemRef.value === selection) {
+      errorRef.value = { message: error?.status ? error.message : "Could not load the media. Try again." };
+    }
+  } finally {
+    if (loadingMediaSelection === selection) {
+      loadingMediaSelection = null;
     }
   }
 };

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from base64 import b64decode
 from PIL import Image
-from shared.auth import verify_token
+from shared.auth import verify_api_request
 from shared.imaging import resize_image
 
 import azure.functions as func
@@ -22,10 +22,7 @@ UPLOAD_MAX_FILESIZE = int(os.environ.get('UPLOAD_MAX_FILESIZE', '5000000'))
 
 def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
-        if req.headers['X-Authorization'].startswith('Bearer '):
-            if verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
-                return func.HttpResponse(status_code=401, mimetype='', charset='')
-        else:
+        if verify_api_request(req.headers.get('X-Authorization')) is None:
             return func.HttpResponse(status_code=401, mimetype='', charset='')
         
         content_type = req.headers.get('Content-Type')

@@ -2,7 +2,7 @@
 // This starter template is using Vue 3 <script setup> SFCs
 // Check out https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup
 import { importLibrary } from "@googlemaps/js-api-loader";
-import { ref, reactive, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
+import { computed, ref, reactive, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import { getAccessToken } from "../presenters/auth.mjs";
 import { getCategories } from "../presenters/categories.mjs";
 import { getTypes } from "../presenters/types.mjs";
@@ -30,7 +30,10 @@ let geocoder = null;
 const isInitializedRef = ref(false);
 const isDraggingRef = ref(false);
 const isFetchingRef = ref(false);
-const isDataFetchingRef = ref(false);
+const activeMediaLoadRef = ref(null);
+const isDataFetchingRef = computed(() => activeMediaLoadRef.value !== null);
+const mediaLoadErrorRef = ref(null);
+const mediaNotFoundRef = ref(false);
 const isLoadingRef = ref(false);
 const isLocatingRef = ref(false);
 const isUploadingRef = ref(false);
@@ -887,6 +890,10 @@ const locate = async () => {
         });
     }
 };
+const markMediaNotFound = () => {
+    mediaNotFoundRef.value = true;
+    activeMediaLoadRef.value = null;
+};
 const upload = async (event, completed) => {
     let url = null;
     let thumbnailUrl = null;
@@ -945,11 +952,15 @@ const upload = async (event, completed) => {
                 media = await updateMedium(await getAccessToken(props.auth0), mediaIDRef.value, url, typeRef.value, categoriesRef.value, descriptionRef.value, props.user.email/*props.user.sub*/, location, collection, createdDate, mediaDataTypesRef.value, mediaDataRef.value)
             }
 
-            if (completed !== null) {
-                completed();
-            }
+            if (media === null) {
+                markMediaNotFound();
+            } else {
+                if (completed !== null) {
+                    completed();
+                }
 
-            emit("updated", event, media);
+                emit("updated", event, media);
+            }
         } catch (error) {
             shake(event.currentTarget || event.target);
             console.error(error);
@@ -976,7 +987,7 @@ const deleteItem = async (event) => {
         const media = await deleteMedium(await getAccessToken(props.auth0), mediaIDRef.value);
 
         if (media === null) {
-            shake(deleteButtonRef.value);
+            markMediaNotFound();
         } else {
             emit("updated", event, null);
         }
@@ -1064,64 +1075,64 @@ const initialize = async () => {
     }
 };
 
-onMounted(async () => {
-    initialize();
+const loadMediaData = async () => {
+    if (mediaIDRef.value === null || mediaDataRef.value === null || isDataFetchingRef.value) return;
 
-    if (mediaIDRef.value !== null && mediaDataRef.value !== null) {
-        isDataFetchingRef.value = true;
+    const request = Symbol();
 
+    activeMediaLoadRef.value = request;
+    mediaLoadErrorRef.value = null;
+
+    try {
         const media = await getMedium(mediaIDRef.value);
 
-        if ("dataTypes" in media && media.dataTypes !== null) {
-                mediaDataTypesRef.value = [];
-            
-            for (const type of media.dataTypes) {
-                mediaDataTypesRef.value.push(type);
-            }
+        if (activeMediaLoadRef.value !== request) {
+            return;
         }
 
-        if ("data" in media && media.data !== null) {
-            mediaDataRef.value = [];
+        if (media === null) {
+            markMediaNotFound();
 
-            for (const mediaDataItem of media.data) {
-                mediaDataRef.value.push({ id: mediaDataItem.id, values: mediaDataItem.values, time: mediaDataItem.time, location: new Location(mediaDataItem.location.longitude, mediaDataItem.location.latitude, mediaDataItem.location.address !== null && mediaDataItem.location.address.length > 0 ? mediaDataItem.location.address : null) });
-            }
+            return;
         }
 
-        isDataFetchingRef.value = false;
+        if (media.dataTypes !== null) {
+            mediaDataTypesRef.value = [...media.dataTypes];
+        }
+
+        if (media.data !== null) {
+            mediaDataRef.value = media.data.map(mediaDataItem => ({
+                id: mediaDataItem.id,
+                values: mediaDataItem.values,
+                time: mediaDataItem.time,
+                location: new Location(mediaDataItem.location.longitude, mediaDataItem.location.latitude, mediaDataItem.location.address !== null && mediaDataItem.location.address.length > 0 ? mediaDataItem.location.address : null),
+            }));
+        }
+
+        mediaNotFoundRef.value = false;
+    } catch (error) {
+        if (activeMediaLoadRef.value === request) {
+            mediaLoadErrorRef.value = error?.status ? error.message : "Could not load the media. Try again.";
+        }
+    } finally {
+        if (activeMediaLoadRef.value === request) {
+            activeMediaLoadRef.value = null;
+        }
     }
+};
+onMounted(() => {
+    initialize();
+    loadMediaData();
 });
 onUnmounted(() => {
     isInitializedRef.value = false;
 });
-onActivated(async () => {
+onActivated(() => {
     if (!isInitializedRef.value) {
         initialize();
     }
 
-    if (mediaIDRef.value !== null && mediaDataRef.value !== null) {
-        isDataFetchingRef.value = true;
-
-        const media = await getMedium(mediaIDRef.value);
-
-        if ("dataTypes" in media && media.dataTypes !== null) {
-                mediaDataTypesRef.value = [];
-            
-            for (const type of media.dataTypes) {
-                mediaDataTypesRef.value.push(type);
-            }
-        }
-
-        if ("data" in media && media.data !== null) {
-            mediaDataRef.value = [];
-
-            for (const mediaDataItem of media.data) {
-                mediaDataRef.value.push({ id: mediaDataItem.id, values: mediaDataItem.values, time: mediaDataItem.time, location: new Location(mediaDataItem.location.longitude, mediaDataItem.location.latitude, mediaDataItem.location.address !== null && mediaDataItem.location.address.length > 0 ? mediaDataItem.location.address : null) });
-            }
-        }
-
-        isDataFetchingRef.value = false;
-    }
+    loadMediaData();
 });
 onDeactivated(() => { });
 watch(mediaUrlRef, (currentValue, oldValue) => {
@@ -1525,10 +1536,16 @@ watch(mediaUrlRef, (currentValue, oldValue) => {
             </div>
             <div class="bottom">
                 <div class="block">
+                    <div class="panel-block" v-if="mediaLoadErrorRef !== null">
+                        <div class="control">
+                            <p class="help is-danger" role="alert">{{ mediaLoadErrorRef }}</p>
+                            <button class="button is-small is-rounded" type="button" @click="loadMediaData">Retry</button>
+                        </div>
+                    </div>
                     <div class="panel-block">
                         <div class="control">
                             <button class="button is-rounded is-outlined is-fullwidth is-size-7 is-primary" type="submit"
-                                v-bind:disabled="user === null || isDataFetchingRef || isUploadingRef || isDeletingRef || mediaFileRef === null && (mediaUrlRef.length === 0 || !mediaUrlRef.toLowerCase().startsWith('https://')) || !typesItemsRef.some(x => x.checked) || longitudeRef.length === 0 || latitudeRef.length === 0"
+                                v-bind:disabled="user === null || isDataFetchingRef || mediaNotFoundRef || mediaLoadErrorRef !== null || isUploadingRef || isDeletingRef || mediaFileRef === null && (mediaUrlRef.length === 0 || !mediaUrlRef.toLowerCase().startsWith('https://')) || !typesItemsRef.some(x => x.checked) || longitudeRef.length === 0 || latitudeRef.length === 0"
                                 @click="upload($event, uploadCompleted)">
                                 <transition name="fade" mode="out-in">
                                     <span class="icon" v-if="isUploadedRef" key="uploaded">
@@ -1548,7 +1565,7 @@ watch(mediaUrlRef, (currentValue, oldValue) => {
                     <div class="panel-block" v-if="props.isDeletable">
                         <div class="control">
                             <button class="button is-rounded is-outlined is-fullwidth is-size-7 is-danger" type="submit"
-                                v-bind:disabled="user === null || isDataFetchingRef || isUploadingRef || isDeletingRef"
+                                v-bind:disabled="user === null || isDataFetchingRef || mediaNotFoundRef || mediaLoadErrorRef !== null || isUploadingRef || isDeletingRef"
                                 @click="requestDelete($event)" ref="deleteButtonRef">
                                 <transition name="fade" mode="out-in">
                                     <span class="icon" v-if="isDeletingRef" key="deleting">

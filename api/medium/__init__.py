@@ -5,8 +5,9 @@ import os
 from datetime import datetime, timezone
 from urllib.request import urlopen, Request
 from sqlalchemy import create_engine, desc
+from sqlalchemy.exc import DataError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
-from shared.auth import verify_token
+from shared.auth import matches_user_identifier, verify_api_request
 from shared.models import Media, MediaFile, MediaData, MediaFileEx, MediaDataEx, ImageVector
 
 import azure.functions as func
@@ -18,19 +19,31 @@ engine = create_engine(os.environ['POSTGRESQL_CONNECTION_URL'], connect_args={
 
 def main(req: func.HttpRequest) -> func.HttpResponse:
     try:
-        id = int(req.route_params.get('id'))
-        Session = sessionmaker(bind=engine)
-        session = Session()
-
-        if req.method == 'DELETE':
-            if req.headers['X-Authorization'].startswith('Bearer '):
-                if verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
-                    return func.HttpResponse(status_code=401, mimetype='', charset='')
-            else:
+        if req.method in ('DELETE', 'PUT'):
+            identity = verify_api_request(req.headers.get('X-Authorization'))
+            
+            if identity is None:
                 return func.HttpResponse(status_code=401, mimetype='', charset='')
 
+            token, claims = identity
+            permission = 'delete:all' if req.method == 'DELETE' else 'update:all'
+            can_manage_all = permission in claims.get('permissions', [])
+
+        id = int(req.route_params.get('id'))
+        Session = sessionmaker(bind=engine)
+
+        if req.method == 'DELETE':
+            session = Session()
+
             try:
-                media = session.query(Media).filter(Media.id == id).one()
+                media = session.query(Media).filter(Media.id == id).with_for_update().one_or_none()
+
+                if media is None:
+                    return func.HttpResponse(status_code=404, mimetype='', charset='')
+
+                if not can_manage_all and not matches_user_identifier(media.username, token, claims):
+                    return func.HttpResponse(status_code=403, mimetype='', charset='')
+
                 item = {
                     'id': media.id,
                     'url': media.url,
@@ -45,79 +58,53 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 }
 
                 if media.type.startswith('image'):
-                    for image_vector in session.query(ImageVector).filter(ImageVector.id == id).all():
-                        session.delete(image_vector)
-
-                    session.commit()
+                    session.query(ImageVector).filter(ImageVector.id == id).delete(synchronize_session=False)
 
                 elif media.type.endswith('csv'):
                     media_file = session.query(MediaFile).filter(MediaFile.media_id == id).one_or_none()
+                    extended = media_file is None
 
-                    if media_file is None:
+                    if extended:
                         media_file = session.query(MediaFileEx).filter(MediaFileEx.media_id == id).one_or_none()
 
-                        if media_file is not None:
-                            limit = 100
-                            session.delete(media_file)
-                            query = session.query(MediaDataEx).filter(MediaDataEx.file_id == media_file.id)
-                            count = float(query.count())
-                            query = query.limit(limit)
-                            data_items = []
-
-                            for i in range(math.ceil(count / limit)):
-                                for media_data in query.offset(i * limit).all():
-                                    session.delete(media_data)
-                                    data_items.append({
-                                        'id': media_data.id,
-                                        'values': list(map(lambda x: None if math.isnan(x) else x, media_data.values)),
-                                        'time': media_data.time.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                                        'address': media_data.address,
-                                        'location': {'type': 'Point', 'coordinates': [media_data.longitude, media_data.latitude]}
-                                    })
-
-                            item['data'] = {'types': media_file.types, 'items': data_items}
-
-                    else:
-                        limit = 100
-                        session.delete(media_file)
-                        query = session.query(MediaData).filter(MediaData.file_id == media_file.id)
-                        count = float(query.count())
-                        query = query.limit(limit)
+                    if media_file is not None:
+                        data_model = MediaDataEx if extended else MediaData
+                        query = session.query(data_model).filter(data_model.file_id == media_file.id)
                         data_items = []
 
-                        for i in range(math.ceil(count / limit)):
-                            for media_data in query.offset(i * limit).all():
-                                session.delete(media_data)
-                                data_items.append({
-                                    'id': media_data.id,
-                                    'values': [media_data.value],
-                                    'time': media_data.time.strftime('%Y-%m-%dT%H:%M:%SZ'),
-                                    'address': media_data.address,
-                                    'location': {'type': 'Point', 'coordinates': [media_data.longitude, media_data.latitude]}
-                                })
+                        for media_data in query.yield_per(100):
+                            values = (
+                                [None if value is None or math.isnan(value) else value for value in media_data.values]
+                                if extended else [media_data.value]
+                            )
+                            data_items.append({
+                                'id': media_data.id,
+                                'values': values,
+                                'time': media_data.time.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                'address': media_data.address,
+                                'location': {'type': 'Point', 'coordinates': [media_data.longitude, media_data.latitude]}
+                            })
 
-                        item['data'] = {'types': [], 'items': data_items}
+                        item['data'] = {'types': media_file.types if extended else [], 'items': data_items}
+                        query.delete(synchronize_session=False)
+                        session.delete(media_file)
+                        session.flush()
 
+                response_body = json.dumps(item)
                 session.delete(media)
                 session.commit()
 
-                return func.HttpResponse(json.dumps(item), status_code=200, mimetype='application/json', charset='utf-8')
+                return func.HttpResponse(response_body, status_code=200, mimetype='application/json', charset='utf-8')
 
-            except Exception as e:
+            except Exception:
                 session.rollback()
 
-                raise e
+                raise
 
             finally:
                 session.close()
 
         elif req.method == 'PUT':
-            if req.headers['X-Authorization'].startswith('Bearer '):
-                if verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_API_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None and verify_token(req.headers['X-Authorization'].split(' ')[1], os.environ['AUTH0_JWKS_URL'], os.environ['AUTH0_AUDIENCE'], os.environ['AUTH0_ISSUER'], [os.environ['AUTH0_ALGORITHM']]) is None:
-                    return func.HttpResponse(status_code=401, mimetype='', charset='')
-            else:
-                return func.HttpResponse(status_code=401, mimetype='', charset='')
-
             if req.headers.get('Content-Type') == 'application/json':
                 data = req.get_json()
                 url = data.get('url')
@@ -128,9 +115,30 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 location = data.get('location')
                 collection = data.get('collection')
                 created_at = data.get('created_at')
+                session = Session()
 
                 try:
-                    media = session.query(Media).filter(Media.id == id).one()
+                    media = session.query(Media).filter(Media.id == id).with_for_update().one_or_none()
+
+                    if media is None:
+                        return func.HttpResponse(status_code=404, mimetype='', charset='')
+
+                    if not can_manage_all and not matches_user_identifier(media.username, token, claims):
+                        return func.HttpResponse(status_code=403, mimetype='', charset='')
+
+                    csv_items = None
+                    media_type = media.type if mimetype is None else mimetype
+
+                    if 'data' in data and media_type.endswith('csv'):
+                        csv_items = {}
+
+                        for data_item in data['data']['items']:
+                            row_id = int(data_item['id'])
+
+                            if row_id in csv_items:
+                                return func.HttpResponse(status_code=400, mimetype='', charset='')
+
+                            csv_items[row_id] = data_item
 
                     if url is not None:
                         media.url = url
@@ -156,8 +164,9 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                     if created_at is not None:
                         media.created_at = datetime.fromisoformat(
                             created_at.replace('Z', '+00:00'))
-                    
-                    session.commit()
+
+                    session.flush()
+                    session.refresh(media)
                     item = {
                         'id': media.id,
                         'url': media.url,
@@ -171,7 +180,7 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                         'created_at': media.created_at.strftime('%Y-%m-%dT%H:%M:%SZ')
                     }
 
-                    if media.type.endswith('csv') and 'data' in data:
+                    if csv_items is not None:
                         media_file = session.query(MediaFile).filter(MediaFile.media_id == id).one_or_none()
 
                         if media_file is None:
@@ -193,24 +202,13 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                                 else:
                                     media_file.updated_at = updated_at
 
-                                session.commit()
-
-                                limit = 100
-                                query = session.query(MediaDataEx).filter(MediaDataEx.file_id == media_file.id)
-                                count = float(query.count())
-                                query = query.limit(limit)
-
-                                for i in range(math.ceil(count / limit)):
-                                    for media_data in query.offset(i * limit).all():
-                                        session.delete(media_data)
-
-                                session.commit()
+                                session.query(MediaDataEx).filter(MediaDataEx.file_id == media_file.id).delete(synchronize_session=False)
 
                                 data_items = []
 
-                                for data_item in data['data']['items']:
+                                for row_id, data_item in csv_items.items():
                                     media_data = MediaDataEx()
-                                    media_data.id = int(data_item['id'])
+                                    media_data.id = row_id
                                     media_data.file_id = media_file.id
                                     media_data.values = list(map(lambda x: float('nan') if x is None else x, data_item['values']))
                                     media_data.time = datetime.fromisoformat(data_item['time'].replace('Z', '+00:00'))
@@ -228,8 +226,6 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
                                 item['data'] = {'types': media_file.types, 'items': data_items}
 
-                                session.commit()
-
                         else:
                             updated_at = data.get('updated_at')
 
@@ -242,25 +238,14 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                                 media_file.updated_at = datetime.now(timezone.utc)
                             else:
                                 media_file.updated_at = updated_at
-                            
-                            session.commit()
 
-                            limit = 100
-                            query = session.query(MediaData).filter(MediaData.file_id == media_file.id)
-                            count = float(query.count())
-                            query = query.limit(limit)
-                            
-                            for i in range(math.ceil(count / limit)):
-                                for media_data in query.offset(i * limit).all():
-                                    session.delete(media_data)
-
-                            session.commit()
+                            session.query(MediaData).filter(MediaData.file_id == media_file.id).delete(synchronize_session=False)
 
                             data_items = []
 
-                            for data_item in data['data']['items']:
+                            for row_id, data_item in csv_items.items():
                                 media_data = MediaData()
-                                media_data.id = int(data_item['id'])
+                                media_data.id = row_id
                                 media_data.file_id = media_file.id
                                 media_data.value = data_item['values'][0]
                                 media_data.time = datetime.fromisoformat(data_item['time'].replace('Z', '+00:00'))
@@ -278,14 +263,15 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
                             item['data'] = {'types': [], 'items': data_items}
 
-                            session.commit()
+                    response_body = json.dumps(item)
+                    session.commit()
 
-                    return func.HttpResponse(json.dumps(item), status_code=200, mimetype='application/json', charset='utf-8')
+                    return func.HttpResponse(response_body, status_code=200, mimetype='application/json', charset='utf-8')
 
-                except Exception as e:
+                except Exception:
                     session.rollback()
 
-                    raise e
+                    raise
 
                 finally:
                     session.close()
@@ -294,6 +280,8 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
                 return func.HttpResponse(status_code=400, mimetype='', charset='')
 
         else:
+            session = Session()
+
             try:
                 media = session.query(Media).filter(Media.id == id).one_or_none()
 
@@ -356,11 +344,20 @@ def main(req: func.HttpRequest) -> func.HttpResponse:
 
                             item['data'] = {'types': [], 'items': data_items}
 
-                return func.HttpResponse(json.dumps(item), status_code=200, mimetype='application/json', charset='utf-8')
+                    return func.HttpResponse(json.dumps(item), status_code=200, mimetype='application/json', charset='utf-8')
+
+                return func.HttpResponse(status_code=404, mimetype='', charset='')
 
             finally:
                 session.close()
 
+    except DataError:
+        if req.method == 'PUT':
+            return func.HttpResponse(status_code=400, mimetype='', charset='')
+
+        return func.HttpResponse(status_code=500, mimetype='', charset='')
+    except SQLAlchemyError:
+        return func.HttpResponse(status_code=500, mimetype='', charset='')
     except Exception as e:
         logging.error(f'{e}')
 

@@ -1,6 +1,13 @@
 import { Endpoints } from "./endpoints.mjs";
 import { Location } from "./location.mjs";
 
+const mediaLoadErrorMessages = {
+    400: "The media request is invalid.",
+    401: "Sign in to view this media.",
+    403: "Access to this media is restricted.",
+    429: "Too many requests. Try again later.",
+};
+
 /**
  * @classdesc Media
  */
@@ -126,6 +133,10 @@ export async function getMedium(id) {
         }
     });
 
+    if (response.status === 404) {
+        return null;
+    }
+
     if (response.ok) {
         const item = await response.json()
 
@@ -147,7 +158,10 @@ export async function getMedium(id) {
 
         return new Media(item.id, item.url, item.type, item.categories, item.description, item.username, new Location(item.location.coordinates[0], item.location.coordinates[1], item.address), item.collection, item.created_at, mediaDataTypes, mediaData);
     } else {
-        throw new Error(response.statusText);
+        const message = mediaLoadErrorMessages[response.status] ?? `Could not load the media (HTTP ${response.status}).`;
+        const error = new Error(message);
+        error.status = response.status;
+        throw error;
     }
 }
 
@@ -321,6 +335,10 @@ export async function updateMedium(token, id, url, type, categories, description
         body: JSON.stringify(content)
     });
 
+    if (response.status === 404) {
+        return null;
+    }
+
     if (response.ok) {
         const item = await response.json()
 
@@ -362,6 +380,10 @@ export async function deleteMedium(token, id) {
             "Content-Type": "application/x-www-form-urlencoded"
         }
     });
+
+    if (response.status === 404) {
+        return null;
+    }
 
     if (response.ok) {
         const item = await response.json()
